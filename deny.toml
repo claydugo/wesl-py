@@ -6,6 +6,7 @@ ignore = [
   { id = "RUSTSEC-2025-0090", reason = "pyo3-stub-gen uses rustpython-parser, which depends on unic-emoji-char. Accept this maintenance advisory until upstream migrates." },
   { id = "RUSTSEC-2025-0098", reason = "pyo3-stub-gen uses rustpython-parser, which depends on unic-ucd-version. Accept this maintenance advisory until upstream migrates." },
   { id = "RUSTSEC-2025-0100", reason = "pyo3-stub-gen uses rustpython-parser, which depends on unic-ucd-ident. Accept this maintenance advisory until upstream migrates." },
+  { id = "RUSTSEC-2026-0543", reason = "pyo3-stub-gen depends on chrono, and 0.23.3 still does. Accept this maintenance advisory until upstream migrates." },
 ]
 
 [licenses]
