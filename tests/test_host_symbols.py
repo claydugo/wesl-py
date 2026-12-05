@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+import wesl
+from wesl.testing import run_test_cpu
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+HOST_SYMBOLS = ["const cap: i32", "fn load_filter(index: i32) -> f32"]
+
+
+@pytest.mark.parametrize(
+    ("mangler", "name"),
+    [
+        pytest.param(wesl.ManglerKind.Escape, "library_total", id="escape"),
+        pytest.param(wesl.ManglerKind.None_, "total", id="none"),
+    ],
+)
+def test_host_symbols_stay_unmangled_and_leave_the_output(
+    mangler: wesl.ManglerKind, name: str, tmp_path: Path
+) -> None:
+    (tmp_path / "package.wesl").write_text(
+        "import host::{cap, load_filter};\n"
+        "public fn total() -> f32 {\n"
+        "    var sum = 0.0;\n"
+        "    for (var index = 0; index < cap; index++) { sum += load_filter(index); }\n"
+        "    return sum;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    compiler = wesl.Compiler(
+        options=wesl.CompileOptions(mangler=mangler),
+        dependencies={"library": tmp_path},
+        host_symbols=HOST_SYMBOLS,
+    )
+    result = compiler.compile_source(
+        "import library::total; @compute @workgroup_size(1) fn main() { _ = total(); }"
+    )
+    assert result.modules == ("package::main", "host", "library")
+    assert f"_ = {name}();" in result.wgsl
+    assert "index < cap;" in result.wgsl
+    assert "sum += load_filter(index);" in result.wgsl
+    assert "override" not in result.wgsl
+    assert "fn load_filter" not in result.wgsl
+
+
+@pytest.mark.parametrize(
+    ("source", "host_symbols", "error", "message"),
+    [
+        pytest.param(
+            "import host::capacity; fn main() -> i32 { return capacity; }",
+            HOST_SYMBOLS,
+            wesl.CompileError,
+            "module `host` has no declaration `capacity`",
+            id="misspelled_import",
+        ),
+        pytest.param(
+            "fn main() -> i32 { return cap; }",
+            HOST_SYMBOLS,
+            wesl.CompileError,
+            "cannot find declaration of `cap`",
+            id="no_import",
+        ),
+        pytest.param(
+            "import host::load_filter; fn main() -> f32 { return load_filter(1, 2); }",
+            HOST_SYMBOLS,
+            wesl.CompileError,
+            "incorrect number of arguments to `load_filter`, expected `1`, got `2`",
+            id="argument_count",
+        ),
+        pytest.param(
+            "import host::cap; const cap = 2; fn main() -> i32 { return cap; }",
+            HOST_SYMBOLS,
+            wesl.CompileError,
+            "duplicate declaration of `cap`",
+            id="collision",
+        ),
+        pytest.param(
+            "fn main() {}",
+            ["const cap: i32 = 3"],
+            ValueError,
+            'host symbol "const cap: i32 = 3" is neither a constant',
+            id="value",
+        ),
+        pytest.param(
+            "fn main() {}",
+            ["fn load_filter(index: i32) -> f32 { return 1.0; }"],
+            ValueError,
+            "is neither a constant",
+            id="body",
+        ),
+        pytest.param(
+            "fn main() {}",
+            ["var<private> cap: i32"],
+            ValueError,
+            "is neither a constant",
+            id="variable",
+        ),
+        pytest.param(
+            "fn main() {}",
+            ["const cap: i32", "fn cap()"],
+            ValueError,
+            "host symbol `cap` is declared more than once",
+            id="duplicate",
+        ),
+        pytest.param(
+            "fn main() {}",
+            "const cap: i32",
+            TypeError,
+            "host_symbols must be a sequence of declarations",
+            id="string",
+        ),
+    ],
+)
+def test_host_symbols_report_undeclared_and_invalid_names(
+    source: str,
+    host_symbols: list[str] | str,
+    error: type[Exception],
+    message: str,
+) -> None:
+    with pytest.raises(error, match=message):
+        wesl.compile_source(source, keep=["main"], host_symbols=host_symbols)
+
+
+def test_a_host_module_supplies_values_for_tests() -> None:
+    compiler = wesl.Compiler(
+        modules={
+            "package::filter": (
+                "import host::{cap, load_filter};\n"
+                "public fn total() -> f32 {\n"
+                "    var sum = 0.0;\n"
+                "    for (var index = 0; index < cap; index++) {"
+                " sum += load_filter(index); }\n"
+                "    return sum;\n"
+                "}\n"
+            ),
+            "host": (
+                "const cap: i32 = 3;\n"
+                "fn load_filter(index: i32) -> f32 { return f32(index) + 0.5; }\n"
+            ),
+        },
+        host_symbols=HOST_SYMBOLS,
+    )
+    run_test_cpu(
+        compiler,
+        "total_sums_the_filter",
+        source=(
+            "import package::filter::total;\n"
+            "import wgsl_test::expectNear;\n"
+            "@test fn total_sums_the_filter() { expectNear(total(), 4.5); }\n"
+        ),
+    )
+    result = compiler.compile(root="package::filter", keep=["total"])
+    assert "const cap: i32 = 3;" in result.wgsl

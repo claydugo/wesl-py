@@ -24,10 +24,11 @@ use wesl::{
     sourcemap::SourceMap,
 };
 use wgsl_parse::{
+    SyntaxNode,
     error::ErrorKind,
     syntax::{
         DeclarationKind, GlobalDeclaration, ImportStatement, ModulePath, PathOrigin,
-        TranslationUnit,
+        TranslationUnit, Visibility,
     },
 };
 
@@ -193,6 +194,7 @@ struct Compiler<'py> {
     filenames: Bound<'py, PyMapping>,
     root_directory: Option<PathBuf>,
     dependencies: Bound<'py, PyMapping>,
+    host_symbols: Vec<String>,
 }
 
 struct Sources {
@@ -200,30 +202,37 @@ struct Sources {
     filenames: Vec<(String, PathBuf)>,
     root_directory: Option<PathBuf>,
     dependencies: Vec<(String, PathBuf)>,
+    host_declared: bool,
 }
 
 impl Compiler<'_> {
     fn split(self) -> PyResult<(wesl::CompileOptions, Sources)> {
+        let py = self.dependencies.py();
         let mut dependencies: Vec<(String, PathBuf)> = self.dependencies.items()?.extract()?;
         if !dependencies.iter().any(|(name, _)| name == "wgsl_test") {
-            let package: PathBuf = self
-                .dependencies
-                .py()
-                .import("wesl")?
-                .getattr("__file__")?
-                .extract()?;
+            let package: PathBuf = py.import("wesl")?.getattr("__file__")?.extract()?;
             dependencies.push((
                 "wgsl_test".to_owned(),
                 package.with_file_name("shaders").join("wgsl_test"),
             ));
         }
+        let mut modules: Vec<(String, String)> = self.modules.items()?.extract()?;
+        let host_declared =
+            !self.host_symbols.is_empty() && !modules.iter().any(|(name, _)| name == "host");
+        if host_declared {
+            modules.push((
+                "host".to_owned(),
+                host_module(&self.host_symbols).map_err(|failure| failure.into_pyerr(py))?,
+            ));
+        }
         Ok((
             self.options.try_into()?,
             Sources {
-                modules: self.modules.items()?.extract()?,
+                modules,
                 filenames: self.filenames.items()?.extract()?,
                 root_directory: self.root_directory,
                 dependencies,
+                host_declared,
             },
         ))
     }
@@ -470,6 +479,7 @@ struct ModuleResolver {
     files: Option<FileResolver>,
     dependencies: Router,
     dependency_names: HashSet<String>,
+    host_declared: bool,
 }
 
 impl ModuleResolver {
@@ -479,6 +489,7 @@ impl ModuleResolver {
             filenames,
             root_directory,
             dependencies,
+            host_declared,
         } = sources;
         let mut dependency_resolver = Router::new();
         for (name, directory) in &dependencies {
@@ -494,6 +505,7 @@ impl ModuleResolver {
             files: root_directory.map(FileResolver::new),
             dependencies: dependency_resolver,
             dependency_names: dependencies.into_iter().map(|(name, _)| name).collect(),
+            host_declared,
         };
         for (path, filename) in filenames {
             let path = module_path(&path)?;
@@ -512,10 +524,12 @@ impl ModuleResolver {
 impl Resolver for ModuleResolver {
     fn canonical_path(&self, path: &ModulePath) -> ModulePath {
         if let PathOrigin::Package(name) = &path.origin
-            && let Some(global) = ["wgsl_test", "constants"].into_iter().find(|global| {
-                name.strip_suffix(global)
-                    .is_some_and(|scope| scope.ends_with('/'))
-            })
+            && let Some(global) = ["wgsl_test", "constants", "host"]
+                .into_iter()
+                .find(|global| {
+                    name.strip_suffix(global)
+                        .is_some_and(|scope| scope.ends_with('/'))
+                })
             && !self.dependency_names.contains(name)
             && self.modules.get_module(path).is_err()
         {
@@ -773,6 +787,52 @@ fn constant_module(
         Ok(declarations.join("\n"))
     })
     .map_err(|failure: Failure| failure.into_pyerr(py))
+}
+
+fn host_module(declarations: &[String]) -> Result<String, Failure> {
+    let mut names = HashSet::new();
+    let mut output = Vec::new();
+    for text in declarations {
+        let declaration = match (
+            format!("{text} = 0;").parse::<GlobalDeclaration>(),
+            format!("{text} {{}}").parse::<GlobalDeclaration>(),
+        ) {
+            (Ok(GlobalDeclaration::Declaration(mut declaration)), _)
+                if declaration.kind == DeclarationKind::Const
+                    && declaration.ty.is_some()
+                    && declaration.attributes.is_empty() =>
+            {
+                declaration.kind = DeclarationKind::Override;
+                declaration.initializer = None;
+                declaration.visibility = Visibility::Public;
+                GlobalDeclaration::Declaration(declaration)
+            }
+            (_, Ok(GlobalDeclaration::Function(mut function)))
+                if function.body.statements.is_empty()
+                    && function.attributes.is_empty()
+                    && function.body.attributes.is_empty() =>
+            {
+                function.visibility = Visibility::Public;
+                GlobalDeclaration::Function(function)
+            }
+            _ => {
+                return Err(Failure::Message(format!(
+                    "host symbol {text:?} is neither a constant such as \"const count: i32\" \
+                     nor a function such as \"fn load(index: i32) -> f32\""
+                )));
+            }
+        };
+        if let Some(ident) = declaration.ident()
+            && !names.insert(ident.name().to_string())
+        {
+            return Err(Failure::Message(format!(
+                "host symbol `{}` is declared more than once",
+                ident.name()
+            )));
+        }
+        output.push(declaration.to_string());
+    }
+    Ok(output.join("\n"))
 }
 
 #[pyo3_stub_gen::derive::gen_stub_pyfunction(module = "wesl._native")]

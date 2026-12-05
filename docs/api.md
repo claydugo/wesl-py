@@ -314,9 +314,70 @@ Use `features` for `@if` conditions. The `constants` module does not add
 numeric conditions to `@if`. Use source modules for declarations other than
 `const`.
 
+## Declare host symbols
+
+An application can declare values in front of the compiled WGSL at run time:
+constants that it knows when it builds the pipeline, and functions that read its
+storage buffers. Pass `host_symbols` to declare these names for the compiler:
+
+```python
+result = wesl.compile_file(
+    "shaders/filter.wesl",
+    host_symbols=["const cap: i32", "fn load_filter(index: i32) -> f32"],
+)
+```
+
+The shader imports them from the virtual module `host`:
+
+```wesl
+import host::{cap, load_filter};
+
+fn total() -> f32 {
+    var sum = 0.0;
+    for (var index = 0; index < cap; index++) {
+        sum += load_filter(index);
+    }
+    return sum;
+}
+```
+
+The compiler validates the shader as if the declarations were present, then
+leaves them out of the WGSL. References keep the declared names with every
+mangler. The application declares the names in front of the WGSL, for example
+`const cap: i32 = 4;` and a `load_filter` function that reads its buffer.
+
+Write each host symbol as a declaration without a value or a body:
+
+| Host symbol | Use |
+| --- | --- |
+| `const name: type` | A constant |
+| `fn name(parameters) -> type` | A function |
+
+The type is required. A host symbol has no attributes.
+A declaration with a value or a body, another kind of declaration, or a name
+that occurs twice raises `ValueError`. A `str` instead of a sequence raises
+`TypeError`.
+
+With validation, the compiler reports these errors as `CompileError`:
+
+- an import of a name that `host_symbols` does not declare;
+- a name that is not declared in the module, imported, or built in;
+- a call with the wrong number of arguments;
+- a declaration that has the name of an imported host symbol.
+
+Validation does not check types. The application's WGSL runtime checks them.
+
+The `host` module resolves from every package, so a dependency can import
+`host::cap` too. A `host` key in `modules` replaces the declarations: the
+compiler emits that module's declarations, unmangled. Tests use it to supply
+values. See [host symbols in tests](testing.md#host-symbols).
+
+All compilation functions accept `host_symbols`. `Compiler` stores it.
+
 ## Reuse compilation settings
 
-`Compiler` stores `options`, `modules`, `filenames`, `root_directory`, and `dependencies`.
+`Compiler` stores `options`, `modules`, `filenames`, `root_directory`, `dependencies`,
+and `host_symbols`.
 Supplied settings and mappings remain shared with the caller.
 Set persistent compiler flags through `compiler.options`.
 This example uses `shaders/main.wesl` from [above](#compile-strings-and-files):

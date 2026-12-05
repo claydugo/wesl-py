@@ -475,6 +475,44 @@ the value as a parameter, and the test calls that function with a value from
 together, because both supply the `constants` module. Pass the values in one
 place.
 
+### Host symbols
+
+A test of a module that imports [host symbols](api.md#declare-host-symbols)
+supplies their values in a `host` module. The compiler emits its declarations
+unmangled, in place of the declared ones. Put the module in `wesl_modules` for
+collected WESL tests:
+
+```python
+import pytest
+
+
+@pytest.fixture
+def wesl_modules():
+    return {
+        "host": """
+            const cap: i32 = 3;
+            fn load_filter(index: i32) -> f32 { return f32(index) + 0.5; }
+        """
+    }
+```
+
+A test that calls `filter::total` from the example in
+[Declare host symbols](api.md#declare-host-symbols) then runs with `cap = 3`:
+
+```wesl
+import package::filter::total;
+import wgsl_test::expectNear;
+
+@test fn total_sums_the_filter() {
+    expectNear(total(), 4.5);
+}
+```
+
+A host function can read a [`wesl_resources`](#resources-for-wesl-tests)
+binding that the `host` module declares. In a Python test, put the `host`
+module in the modules of the compiler that you pass to `run_test()`,
+`run_test_cpu()`, or `run_compute()`. Use one compiler for each set of values.
+
 ### Fragment tests
 
 Use `wesl_device` to create a render pipeline from compiled WGSL.

@@ -78,6 +78,7 @@ struct Driver<'a, Transform> {
     options: &'a CompileOptions,
     resolver: &'a dyn Resolver,
     mangler: &'a dyn Mangler,
+    host_declared: bool,
     parsed_modules: HashMap<ModulePath, TranslationUnit>,
     transform: Transform,
 }
@@ -246,15 +247,32 @@ where
                 });
             }
         }
+        let host = ModulePath::new(PathOrigin::Package("host".to_owned()), Vec::new());
         for module in modules.iter_mut() {
-            if self.options.mangle_main || module.path != *self.main_path {
+            if module.path != host && (self.options.mangle_main || module.path != *self.main_path) {
                 pass::mangle(&mut module.syntax, &module.path, &self.mangler);
             }
         }
-        let module = pass::link(modules, self.options.strip.then_some(used_items));
+        let host_declarations: Vec<Ident> = modules
+            .iter()
+            .filter(|module| self.host_declared && module.path == host)
+            .flat_map(|module| {
+                module
+                    .syntax
+                    .global_declarations
+                    .iter()
+                    .filter_map(SyntaxNode::ident)
+            })
+            .collect();
+        let mut module = pass::link(modules, self.options.strip.then_some(used_items));
         if self.options.validate {
             pass::validate_wgsl(&module)?;
         }
+        module.global_declarations.retain(|declaration| {
+            declaration
+                .ident()
+                .is_none_or(|ident| !host_declarations.contains(&ident))
+        });
         Ok(module)
     }
 }
@@ -262,7 +280,7 @@ where
 pub(super) fn compile(
     main_path: &ModulePath,
     options: &CompileOptions,
-    resolver: &impl Resolver,
+    resolver: &super::ModuleResolver,
     parsed_modules: HashMap<ModulePath, TranslationUnit>,
     transform: impl FnMut(&ModulePath, &mut TranslationUnit) -> Result<(), Error>,
 ) -> Result<CompileResult, Error> {
@@ -273,6 +291,7 @@ pub(super) fn compile(
         options,
         resolver: if options.sourcemap { &mapper } else { resolver },
         mangler: if options.sourcemap { &mapper } else { &mangler },
+        host_declared: resolver.host_declared,
         parsed_modules,
         transform,
     }

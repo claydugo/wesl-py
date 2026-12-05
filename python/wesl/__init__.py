@@ -102,6 +102,7 @@ def compile(
     filenames: Mapping[str, str | os.PathLike[str]] | None = None,
     root_directory: str | os.PathLike[str] | None = None,
     dependencies: Mapping[str, str | os.PathLike[str]] | None = None,
+    host_symbols: Sequence[str] = (),
 ) -> CompileResult:
     if not isinstance(modules, Mapping):
         message = "modules must be a mapping"
@@ -114,6 +115,9 @@ def compile(
         raise TypeError(message)
     if options is not None and not isinstance(options, CompileOptions):
         message = "options must be CompileOptions or None"
+        raise TypeError(message)
+    if isinstance(host_symbols, str):
+        message = "host_symbols must be a sequence of declarations"
         raise TypeError(message)
     if options is not None and not isinstance(options.mangler, ManglerKind):
         message = "mangler must be ManglerKind"
@@ -139,6 +143,7 @@ def compile(
             filenames={} if filenames is None else filenames,
             root_directory=root_directory,
             dependencies={} if dependencies is None else dependencies,
+            host_symbols=host_symbols,
         ),
         root,
     )
@@ -159,6 +164,7 @@ def compile_source(
     filenames: Mapping[str, str | os.PathLike[str]] | None = None,
     root_directory: str | os.PathLike[str] | None = None,
     dependencies: Mapping[str, str | os.PathLike[str]] | None = None,
+    host_symbols: Sequence[str] = (),
 ) -> CompileResult:
     if modules is not None and not isinstance(modules, Mapping):
         message = "modules must be a mapping or None"
@@ -185,6 +191,7 @@ def compile_source(
         filenames=copied_filenames,
         root_directory=root_directory,
         dependencies=dependencies,
+        host_symbols=host_symbols,
     )
 
 
@@ -201,6 +208,7 @@ def compile_file(
     strip: bool | None = None,
     filenames: Mapping[str, str | os.PathLike[str]] | None = None,
     dependencies: Mapping[str, str | os.PathLike[str]] | None = None,
+    host_symbols: Sequence[str] = (),
 ) -> CompileResult:
     path = absolute_path(Path(filename))
     directory = (
@@ -222,6 +230,7 @@ def compile_file(
         filenames=filenames,
         root_directory=directory,
         dependencies=dependencies,
+        host_symbols=host_symbols,
     )
 
 
@@ -232,6 +241,7 @@ class Compiler:
     filenames: Mapping[str, str | os.PathLike[str]] = field(default_factory=dict)
     root_directory: str | os.PathLike[str] | None = None
     dependencies: Mapping[str, str | os.PathLike[str]] = field(default_factory=dict)
+    host_symbols: Sequence[str] = ()
 
     @classmethod
     def from_project(
@@ -243,6 +253,7 @@ class Compiler:
         filenames: Mapping[str, str | os.PathLike[str]] | None = None,
         root_directory: str | os.PathLike[str] | None = None,
         dependencies: Mapping[str, str | os.PathLike[str]] | None = None,
+        host_symbols: Sequence[str] = (),
     ) -> Self:
         project = load_project(Path(directory))
         if project is None:
@@ -263,6 +274,7 @@ class Compiler:
             else {
                 name: absolute_path(Path(path)) for name, path in dependencies.items()
             },
+            host_symbols=host_symbols,
         )
 
     def compile(
@@ -287,6 +299,7 @@ class Compiler:
             filenames=self.filenames,
             root_directory=self.root_directory,
             dependencies=self.dependencies,
+            host_symbols=self.host_symbols,
         )
 
     def compile_source(
@@ -315,6 +328,7 @@ class Compiler:
             filenames=self.filenames,
             root_directory=self.root_directory,
             dependencies=self.dependencies,
+            host_symbols=self.host_symbols,
         )
 
     def compile_file(
@@ -344,4 +358,5 @@ class Compiler:
             strip=strip,
             filenames=self.filenames,
             dependencies=self.dependencies,
+            host_symbols=self.host_symbols,
         )
