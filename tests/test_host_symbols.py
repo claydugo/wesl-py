@@ -79,6 +79,29 @@ def test_host_symbols_stay_unmangled_and_leave_the_output(
             id="argument_count",
         ),
         pytest.param(
+            "import host::load_filter;\n"
+            "fn main() -> f32 { return 1.0 + load_filter(1, 2); }",
+            HOST_SYMBOLS,
+            wesl.CompileError,
+            "incorrect number of arguments to `load_filter`, expected `1`, got `2`",
+            id="argument_count_in_an_operand",
+        ),
+        pytest.param(
+            "fn g(x: i32) -> i32 { return x; }\n"
+            "fn main() -> i32 { return 1 + g(1, 2); }",
+            HOST_SYMBOLS,
+            wesl.CompileError,
+            "incorrect number of arguments to `g`, expected `1`, got `2`",
+            id="argument_count_of_a_module_function_in_an_operand",
+        ),
+        pytest.param(
+            "fn main() -> i32 { let a = 1; return 1 + a(2); }",
+            HOST_SYMBOLS,
+            wesl.CompileError,
+            "`a` is not callable",
+            id="call_of_a_local_in_an_operand",
+        ),
+        pytest.param(
             "import host::cap; const cap = 2; fn main() -> i32 { return cap; }",
             HOST_SYMBOLS,
             wesl.CompileError,

@@ -12,7 +12,7 @@ use wesl::{
 use wgsl_parse::SyntaxNode;
 use wgsl_parse::syntax::{
     Expression, ExpressionNode, GlobalDeclaration, Ident, ImportContent, ModulePath, PathOrigin,
-    TranslationUnit, TypeExpression, Visibility,
+    Statement, TranslationUnit, TypeExpression, Visibility,
 };
 
 pub(super) fn clone_syntax(syntax: &TranslationUnit) -> TranslationUnit {
@@ -73,6 +73,31 @@ pub(super) fn load_module(
     })
 }
 
+fn walk_expressions(
+    expression: &ExpressionNode,
+    visit: &mut impl FnMut(&ExpressionNode) -> Result<(), Diagnostic<Error>>,
+) -> Result<(), Diagnostic<Error>> {
+    visit(expression)?;
+    let children: Vec<&ExpressionNode> = match expression.node() {
+        Expression::Literal(_) => Vec::new(),
+        Expression::Parenthesized(parenthesized) => vec![&parenthesized.expression],
+        Expression::NamedComponent(component) => vec![&component.base],
+        Expression::Indexing(indexing) => vec![&indexing.base, &indexing.index],
+        Expression::Unary(unary) => vec![&unary.operand],
+        Expression::Binary(binary) => vec![&binary.left, &binary.right],
+        Expression::FunctionCall(call) => call.arguments.iter().collect(),
+        Expression::TypeOrIdentifier(type_expression) => type_expression
+            .template_args
+            .iter()
+            .flatten()
+            .map(|argument| &argument.expression)
+            .collect(),
+    };
+    children
+        .into_iter()
+        .try_for_each(|child| walk_expressions(child, visit))
+}
+
 fn check_type(type_expression: &TypeExpression) -> Result<(), Diagnostic<Error>> {
     if type_expression.path.is_none()
         && type_expression.ident.use_count() == 1
@@ -81,37 +106,34 @@ fn check_type(type_expression: &TypeExpression) -> Result<(), Diagnostic<Error>>
         return Err(ValidateError::UndefinedSymbol(type_expression.ident.to_string()).into());
     }
     for argument in type_expression.template_args.iter().flatten() {
-        check_expression(&argument.expression)?;
+        walk_expressions(&argument.expression, &mut check_name)?;
     }
     Ok(())
 }
 
-fn check_expression(expression: &ExpressionNode) -> Result<(), Diagnostic<Error>> {
-    let children: Vec<&ExpressionNode> = match expression.node() {
-        Expression::Literal(_) => Vec::new(),
-        Expression::Parenthesized(parenthesized) => vec![&parenthesized.expression],
-        Expression::NamedComponent(component) => vec![&component.base],
-        Expression::Indexing(indexing) => vec![&indexing.base, &indexing.index],
-        Expression::Unary(unary) => vec![&unary.operand],
-        Expression::Binary(binary) => vec![&binary.left, &binary.right],
-        Expression::FunctionCall(call) => {
-            check_type(&call.ty).map_err(|diagnostic| diagnostic.with_span(expression.span()))?;
-            call.arguments.iter().collect()
-        }
-        Expression::TypeOrIdentifier(type_expression) => {
-            check_type(type_expression)
-                .map_err(|diagnostic| diagnostic.with_span(expression.span()))?;
-            Vec::new()
-        }
+fn check_name(expression: &ExpressionNode) -> Result<(), Diagnostic<Error>> {
+    let type_expression = match expression.node() {
+        Expression::FunctionCall(call) => &call.ty,
+        Expression::TypeOrIdentifier(type_expression) => type_expression,
+        _ => return Ok(()),
     };
-    children.into_iter().try_for_each(check_expression)
+    if type_expression.path.is_none()
+        && type_expression.ident.use_count() == 1
+        && *type_expression.ident.name() != "_"
+    {
+        return Err(Diagnostic::from(ValidateError::UndefinedSymbol(
+            type_expression.ident.to_string(),
+        ))
+        .with_span(expression.span()));
+    }
+    Ok(())
 }
 
 fn check_free_names(module: &TranslationUnit) -> Result<(), Diagnostic<Error>> {
     for declaration in &module.global_declarations {
         let name = declaration.ident().map(|ident| ident.name().to_string());
         Visit::<ExpressionNode>::visit(&**declaration)
-            .try_for_each(check_expression)
+            .try_for_each(|expression| walk_expressions(expression, &mut check_name))
             .and_then(|()| Visit::<TypeExpression>::visit(&**declaration).try_for_each(check_type))
             .map_err(|mut diagnostic| {
                 diagnostic.detail.declaration.clone_from(&name);
@@ -119,6 +141,63 @@ fn check_free_names(module: &TranslationUnit) -> Result<(), Diagnostic<Error>> {
             })?;
     }
     Ok(())
+}
+
+fn validate_linked(module: &mut TranslationUnit) -> Result<(), Diagnostic<Error>> {
+    let declaration_count = module.global_declarations.len();
+    let mut origins = HashMap::new();
+    let mut additions = Vec::new();
+    for (index, declaration) in module.global_declarations.iter().enumerate() {
+        let mut calls = Vec::new();
+        for expression in Visit::<ExpressionNode>::visit(&**declaration) {
+            let mut top = true;
+            walk_expressions(expression, &mut |node| {
+                if !std::mem::take(&mut top) && matches!(node.node(), Expression::FunctionCall(_)) {
+                    calls.push(node.clone());
+                }
+                Ok(())
+            })?;
+        }
+        if calls.is_empty() {
+            continue;
+        }
+        let name = format!("wesl_py_nested_calls_{index}");
+        let mut function: GlobalDeclaration = format!("fn {name}() {{ _ = 0; }}")
+            .parse()
+            .map_err(|error: wgsl_parse::Error| Error::Custom(error.to_string()))?;
+        if let GlobalDeclaration::Function(function) = &mut function
+            && let Some(template) = function.body.statements.pop()
+        {
+            for call in calls {
+                let mut statement = template.clone();
+                if let Statement::Assignment(assignment) = statement.node_mut() {
+                    assignment.rhs = call;
+                }
+                function.body.statements.push(statement);
+            }
+        }
+        origins.insert(
+            name,
+            declaration.ident().map(|ident| ident.name().to_string()),
+        );
+        additions.push(function);
+    }
+    module
+        .global_declarations
+        .extend(additions.into_iter().map(Into::into));
+    let result = pass::validate_wgsl(module).map_err(|mut diagnostic| {
+        if let Some(origin) = diagnostic
+            .detail
+            .declaration
+            .as_ref()
+            .and_then(|name| origins.get(name))
+        {
+            diagnostic.detail.declaration.clone_from(origin);
+        }
+        diagnostic
+    });
+    module.global_declarations.truncate(declaration_count);
+    result
 }
 
 struct Driver<'a, Transform> {
@@ -316,7 +395,7 @@ where
             .collect();
         let mut module = pass::link(modules, self.options.strip.then_some(used_items));
         if self.options.validate {
-            pass::validate_wgsl(&module)?;
+            validate_linked(&mut module)?;
         }
         module.global_declarations.retain(|declaration| {
             declaration
