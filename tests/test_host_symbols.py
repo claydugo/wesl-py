@@ -65,6 +65,13 @@ def test_host_symbols_stay_unmangled_and_leave_the_output(
             id="no_import",
         ),
         pytest.param(
+            "import host::cap; fn main() -> i32 { return cap + bad; }",
+            HOST_SYMBOLS,
+            wesl.CompileError,
+            "cannot find declaration of `bad`",
+            id="free_name_in_an_operand",
+        ),
+        pytest.param(
             "import host::load_filter; fn main() -> f32 { return load_filter(1, 2); }",
             HOST_SYMBOLS,
             wesl.CompileError,

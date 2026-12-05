@@ -5,14 +5,14 @@ use std::{
 
 use wesl::{
     CompileOptions, CompileResult, Error, Mangler, Resolver,
-    error::UsageError,
+    error::{Diagnostic, UsageError, ValidateError},
     pass::{self, CompilerDriver, Module, UsedItems, Visit},
     sourcemap::SourceMapper,
 };
 use wgsl_parse::SyntaxNode;
 use wgsl_parse::syntax::{
-    GlobalDeclaration, Ident, ImportContent, ModulePath, PathOrigin, TranslationUnit,
-    TypeExpression, Visibility,
+    Expression, ExpressionNode, GlobalDeclaration, Ident, ImportContent, ModulePath, PathOrigin,
+    TranslationUnit, TypeExpression, Visibility,
 };
 
 pub(super) fn clone_syntax(syntax: &TranslationUnit) -> TranslationUnit {
@@ -71,6 +71,54 @@ pub(super) fn load_module(
             .with_source(source.to_string())
             .into()
     })
+}
+
+fn check_type(type_expression: &TypeExpression) -> Result<(), Diagnostic<Error>> {
+    if type_expression.path.is_none()
+        && type_expression.ident.use_count() == 1
+        && *type_expression.ident.name() != "_"
+    {
+        return Err(ValidateError::UndefinedSymbol(type_expression.ident.to_string()).into());
+    }
+    for argument in type_expression.template_args.iter().flatten() {
+        check_expression(&argument.expression)?;
+    }
+    Ok(())
+}
+
+fn check_expression(expression: &ExpressionNode) -> Result<(), Diagnostic<Error>> {
+    let children: Vec<&ExpressionNode> = match expression.node() {
+        Expression::Literal(_) => Vec::new(),
+        Expression::Parenthesized(parenthesized) => vec![&parenthesized.expression],
+        Expression::NamedComponent(component) => vec![&component.base],
+        Expression::Indexing(indexing) => vec![&indexing.base, &indexing.index],
+        Expression::Unary(unary) => vec![&unary.operand],
+        Expression::Binary(binary) => vec![&binary.left, &binary.right],
+        Expression::FunctionCall(call) => {
+            check_type(&call.ty).map_err(|diagnostic| diagnostic.with_span(expression.span()))?;
+            call.arguments.iter().collect()
+        }
+        Expression::TypeOrIdentifier(type_expression) => {
+            check_type(type_expression)
+                .map_err(|diagnostic| diagnostic.with_span(expression.span()))?;
+            Vec::new()
+        }
+    };
+    children.into_iter().try_for_each(check_expression)
+}
+
+fn check_free_names(module: &TranslationUnit) -> Result<(), Diagnostic<Error>> {
+    for declaration in &module.global_declarations {
+        let name = declaration.ident().map(|ident| ident.name().to_string());
+        Visit::<ExpressionNode>::visit(&**declaration)
+            .try_for_each(check_expression)
+            .and_then(|()| Visit::<TypeExpression>::visit(&**declaration).try_for_each(check_type))
+            .map_err(|mut diagnostic| {
+                diagnostic.detail.declaration.clone_from(&name);
+                diagnostic
+            })?;
+    }
+    Ok(())
 }
 
 struct Driver<'a, Transform> {
@@ -224,9 +272,11 @@ where
         }
         pass::retarget_idents(&mut module);
         if self.options.validate {
-            pass::validate_wesl(&module).map_err(|error| {
-                error.with_module_path(path.clone(), self.resolver.display_name(path))
-            })?;
+            pass::validate_wesl(&module)
+                .and_then(|()| check_free_names(&module))
+                .map_err(|error| {
+                    error.with_module_path(path.clone(), self.resolver.display_name(path))
+                })?;
         }
         Ok(module)
     }
