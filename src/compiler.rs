@@ -235,6 +235,8 @@ where
         modules: &mut Vec<Module>,
         used_items: &UsedItems,
     ) -> Result<TranslationUnit, Error> {
+        modules
+            .sort_by_cached_key(|module| (module.path != *self.main_path, module.path.to_string()));
         if self.options.imports {
             pass::retarget_modules(modules, used_items, &self.resolver);
         } else {

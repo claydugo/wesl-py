@@ -258,3 +258,27 @@ def test_compiler_call_options_preserve_stored_settings(
     assert "3u" in compile_shader().wgsl
     assert "selected" not in compile_shader(keep_main=False).wgsl
     assert options.keep_main
+
+
+def test_linked_module_order_does_not_change_between_compilations() -> None:
+    modules = {
+        "package::main": """
+            import package::{alpha::alpha, beta::beta, gamma::gamma};
+            import package::{delta::delta, epsilon::epsilon};
+            import constants::scale;
+            @compute @workgroup_size(1) fn main() {
+                let total = alpha() + beta() + gamma() + delta() + epsilon() + scale;
+            }
+        """,
+        "package::alpha": "fn alpha() -> f32 { return 1.0; }",
+        "package::beta": "fn beta() -> f32 { return 2.0; }",
+        "package::gamma": "fn gamma() -> f32 { return 3.0; }",
+        "package::delta": "fn delta() -> f32 { return 4.0; }",
+        "package::epsilon": "fn epsilon() -> f32 { return 5.0; }",
+    }
+    outputs = {
+        wesl.compile(modules, constants={"scale": 2.0}, strip=False).wgsl
+        for _ in range(50)
+    }
+    assert len(outputs) == 1
+    assert outputs.pop().startswith("@compute @workgroup_size(1)\nfn main(")
