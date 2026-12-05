@@ -217,8 +217,9 @@ impl Compiler<'_> {
             ));
         }
         let mut modules: Vec<(String, String)> = self.modules.items()?.extract()?;
-        let host_declared =
-            !self.host_symbols.is_empty() && !modules.iter().any(|(name, _)| name == "host");
+        let host_declared = !self.host_symbols.is_empty()
+            && !modules.iter().any(|(name, _)| name == "host")
+            && !dependencies.iter().any(|(name, _)| name == "host");
         if host_declared {
             modules.push((
                 "host".to_owned(),

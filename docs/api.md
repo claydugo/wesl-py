@@ -23,7 +23,7 @@ print(result.wgsl)
 
 `compile(modules, *, root="package::main", options=None, features=None, constants=None,
 keep=..., keep_main=None, strip=None, filenames=None, root_directory=None,
-dependencies=None)` returns a `CompileResult`.
+dependencies=None, host_symbols=())` returns a `CompileResult`.
 
 Module keys and `root` use paths such as `package::main`.
 Imports resolve through `modules`; `root_directory` also enables file imports.
@@ -368,9 +368,13 @@ With validation, the compiler reports these errors as `CompileError`:
 Validation does not check types. The application's WGSL runtime checks them.
 
 The `host` module resolves from every package, so a dependency can import
-`host::cap` too. A `host` key in `modules` replaces the declarations: the
-compiler emits that module's declarations, unmangled. Tests use it to supply
-values. See [host symbols in tests](testing.md#host-symbols).
+`host::cap` too. A `host` key in `modules` or a dependency named `host` replaces
+the declarations: the compiler emits that module's declarations, unmangled.
+Tests use it to supply values. See [host symbols in tests](testing.md#host-symbols).
+The compiler never mangles the `host` package, also without `host_symbols`.
+
+A declared constant has no value. Reflection that evaluates one, such as an
+array size or a `@workgroup_size` argument, raises `CompileError`.
 
 All compilation functions accept `host_symbols`. `Compiler` stores it.
 
@@ -437,10 +441,10 @@ Source records support equality, hashing, and pickle.
 Its functions follow the `wesl-reflect` package of wesl-js. After `import wesl`,
 the module is available as `wesl.reflect`.
 Each function takes a `Compiler` and a fully qualified path. It compiles the
-module with the compiler's modules, filenames, root directory, dependencies, and
-feature flags. Reflection does not add the `constants` module. To reflect a
-shader that imports `constants::`, put a `constants` module in the compiler's
-modules.
+module with the compiler's modules, filenames, root directory, dependencies,
+feature flags, and host symbols. Reflection does not add the `constants` module.
+To reflect a shader that imports `constants::`, put a `constants` module in the
+compiler's modules.
 `var_reflection`, `build_struct_registry`, `numpy_dtype`, and `decode_buffer`
 need NumPy to build dtypes. No function imports wgpu-py.
 

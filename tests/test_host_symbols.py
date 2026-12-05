@@ -13,14 +13,14 @@ HOST_SYMBOLS = ["const cap: i32", "fn load_filter(index: i32) -> f32"]
 
 
 @pytest.mark.parametrize(
-    ("mangler", "name"),
+    ("mangler", "strip", "name"),
     [
-        pytest.param(wesl.ManglerKind.Escape, "library_total", id="escape"),
-        pytest.param(wesl.ManglerKind.None_, "total", id="none"),
+        pytest.param(wesl.ManglerKind.Escape, True, "library_total", id="escape"),
+        pytest.param(wesl.ManglerKind.None_, False, "total", id="none_unstripped"),
     ],
 )
 def test_host_symbols_stay_unmangled_and_leave_the_output(
-    mangler: wesl.ManglerKind, name: str, tmp_path: Path
+    *, mangler: wesl.ManglerKind, strip: bool, name: str, tmp_path: Path
 ) -> None:
     (tmp_path / "package.wesl").write_text(
         "import host::{cap, load_filter};\n"
@@ -32,7 +32,7 @@ def test_host_symbols_stay_unmangled_and_leave_the_output(
         encoding="utf-8",
     )
     compiler = wesl.Compiler(
-        options=wesl.CompileOptions(mangler=mangler),
+        options=wesl.CompileOptions(mangler=mangler, strip=strip),
         dependencies={"library": tmp_path},
         host_symbols=HOST_SYMBOLS,
     )
@@ -125,33 +125,37 @@ def test_host_symbols_report_undeclared_and_invalid_names(
         wesl.compile_source(source, keep=["main"], host_symbols=host_symbols)
 
 
-def test_a_host_module_supplies_values_for_tests() -> None:
+def test_a_host_module_supplies_values_for_tests(tmp_path: Path) -> None:
+    (tmp_path / "package.wesl").write_text(
+        "import host::{cap, load_filter};\n"
+        "public fn total() -> f32 {\n"
+        "    var sum = 0.0;\n"
+        "    for (var index = 0; index < cap; index++) { sum += load_filter(index); }\n"
+        "    return sum;\n"
+        "}\n",
+        encoding="utf-8",
+    )
     compiler = wesl.Compiler(
         modules={
-            "package::filter": (
-                "import host::{cap, load_filter};\n"
-                "public fn total() -> f32 {\n"
-                "    var sum = 0.0;\n"
-                "    for (var index = 0; index < cap; index++) {"
-                " sum += load_filter(index); }\n"
-                "    return sum;\n"
-                "}\n"
-            ),
             "host": (
                 "const cap: i32 = 3;\n"
                 "fn load_filter(index: i32) -> f32 { return f32(index) + 0.5; }\n"
             ),
         },
+        dependencies={"library": tmp_path},
         host_symbols=HOST_SYMBOLS,
     )
     run_test_cpu(
         compiler,
         "total_sums_the_filter",
         source=(
-            "import package::filter::total;\n"
+            "import library::total;\n"
             "import wgsl_test::expectNear;\n"
             "@test fn total_sums_the_filter() { expectNear(total(), 4.5); }\n"
         ),
     )
-    result = compiler.compile(root="package::filter", keep=["total"])
+    result = compiler.compile_source(
+        "import library::total; fn main() -> f32 { return total(); }", keep=["main"]
+    )
     assert "const cap: i32 = 3;" in result.wgsl
+    assert "fn load_filter(index: i32) -> f32 {" in result.wgsl
