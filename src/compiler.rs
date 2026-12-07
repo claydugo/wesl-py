@@ -161,7 +161,7 @@ fn validate_linked(module: &mut TranslationUnit) -> Result<(), Diagnostic<Error>
         if calls.is_empty() {
             continue;
         }
-        let name = format!("wesl_py_nested_calls_{index}");
+        let name = format!("__wesl_py_nested_calls_{index}");
         let mut function: GlobalDeclaration = format!("fn {name}() {{ _ = 0; }}")
             .parse()
             .map_err(|error: wgsl_parse::Error| Error::Custom(error.to_string()))?;

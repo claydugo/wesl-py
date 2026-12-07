@@ -189,3 +189,15 @@ def test_a_host_module_supplies_values_for_tests(tmp_path: Path) -> None:
     )
     assert "const cap: i32 = 3;" in result.wgsl
     assert "fn load_filter(index: i32) -> f32 {" in result.wgsl
+
+
+def test_a_module_may_declare_the_names_of_the_nested_call_check() -> None:
+    source = (
+        "fn g(x: i32) -> i32 { return x; }\n"
+        "fn main() -> i32 { return 1 + g(1); }\n"
+        "fn wesl_py_nested_calls_1() {}\n"
+    )
+    result = wesl.compile_source(source, keep=["main", "wesl_py_nested_calls_1"])
+    assert "fn wesl_py_nested_calls_1() {" in result.wgsl
+    with pytest.raises(wesl.CompileError, match="incorrect number of arguments to `g`"):
+        wesl.compile_source(source.replace("g(1)", "g(1, 2)"), keep=["main"])
