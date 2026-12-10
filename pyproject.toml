@@ -25,7 +25,7 @@ wesl = "wesl.pytest_plugin"
 testing = [
   "numpy>=1.26",
   "pytest>=9.1",
-  "wgpu>=0.32,<0.33",
+  "wgpu>=0.32,<0.34",
 ]
 
 [build-system]
